@@ -267,7 +267,8 @@
     return idx;
   }
 
-  // Query: words are ANDed; "quoted phrases" must appear as written. scope: 'all' | 'ot' | 'nt'.
+  // Query: words are ANDed; "quoted phrases" must appear as written.
+  // scope: 'all' | 'ot' | 'nt'. book: optional 0-based book index.
   function search(idx, query, opts) {
     opts = opts || {};
     const q = String(query || '').toLowerCase().replace(/[’']/g, "'");
@@ -275,9 +276,11 @@
     q.replace(/"([^"]+)"|(\S+)/g, (_, ph, w) => { const t = (ph || w).replace(/^[^\w']+|[^\w']+$/g, ''); if (t) terms.push(t); return ''; });
     if (!terms.length) return { total: 0, results: [], terms };
     const limit = opts.limit || 500, scope = opts.scope || 'all';
+    const book = Number.isInteger(opts.book) ? opts.book : -1;
     const results = []; let total = 0;
     for (let i = 0; i < idx.length; i++) {
       const e = idx[i];
+      if (book >= 0 && e.b !== book) continue;
       if (scope === 'ot' && e.b >= NT_START) continue;
       if (scope === 'nt' && e.b < NT_START) continue;
       let ok = true;
@@ -285,6 +288,43 @@
       if (ok) { total++; if (results.length < limit) results.push(e); }
     }
     return { total, results, terms };
+  }
+
+  // Function words skipped when building the A–Z concordance list.
+  const CONCORDANCE_STOP = {
+    a:1, an:1, the:1, and:1, or:1, but:1, if:1, of:1, to:1, in:1, on:1, at:1, by:1, for:1, from:1, with:1, as:1,
+    into:1, unto:1, upon:1, over:1, than:1, then:1, that:1, this:1, these:1, those:1, there:1, here:1,
+    is:1, are:1, was:1, were:1, be:1, been:1, being:1, am:1, art:1, hast:1, hath:1, had:1, have:1, has:1,
+    do:1, did:1, doth:1, does:1, shall:1, shalt:1, will:1, wilt:1, would:1, should:1, may:1, might:1, can:1, could:1,
+    i:1, me:1, my:1, mine:1, we:1, us:1, our:1, ours:1, thou:1, thee:1, thy:1, thine:1, ye:1, you:1, your:1, yours:1,
+    he:1, him:1, his:1, she:1, her:1, hers:1, it:1, its:1, they:1, them:1, their:1, theirs:1,
+    who:1, whom:1, whose:1, which:1, what:1, when:1, where:1, why:1, how:1,
+    not:1, no:1, nor:1, so:1, too:1, also:1, even:1, yet:1, now:1, all:1, any:1, some:1, such:1,
+    o:1, oh:1, lo:1, yea:1, nay:1, behold:1
+  };
+
+  // Unique content words from the KJV text, grouped later by first letter.
+  // Each entry is { w, n } where n is the number of verses that contain the word.
+  function buildWordConcordance(idx) {
+    const counts = Object.create(null);
+    for (let i = 0; i < idx.length; i++) {
+      const words = String(idx[i].l || '').match(/[a-z']+/g);
+      if (!words) continue;
+      const seen = Object.create(null);
+      for (let j = 0; j < words.length; j++) {
+        let w = words[j].replace(/^'+|'+$/g, '');
+        if (w.length < 3 || CONCORDANCE_STOP[w] || seen[w]) continue;
+        seen[w] = 1;
+        counts[w] = (counts[w] || 0) + 1;
+      }
+    }
+    return Object.keys(counts).sort().map(w => ({ w: w, n: counts[w] }));
+  }
+
+  function concordanceByLetter(words, letter) {
+    const L = String(letter || '').toLowerCase().charAt(0);
+    if (!L) return words.slice();
+    return words.filter(x => x.w.charAt(0) === L);
   }
 
   // ---- Personal data ----
@@ -413,5 +453,6 @@
   return { SHORT, DAILY_VERSES, NOW_VERSES, NOW_SLOT_MINUTES, PLANS, NT_START, parseRef, refLabel, resolveRef, dayNumber, isoToDayNumber, dayNumberToIso, todayIso, dailyVerseRef,
     nowSlot, nextVerseAt, verseRefsOverlap, verseForNow,
     SPEECH_RATE, speakRef, speechPieces, passageSpeechParts, chapterSpeechParts, pickEnglishVoice,
-    splitEven, chapterList, buildPlan, describeReading, planDayIndex, planStreak, buildSearchIndex, search, emptyData, sanitize, mergeData };
+    splitEven, chapterList, buildPlan, describeReading, planDayIndex, planStreak, buildSearchIndex, search,
+    CONCORDANCE_STOP, buildWordConcordance, concordanceByLetter, emptyData, sanitize, mergeData };
 });
