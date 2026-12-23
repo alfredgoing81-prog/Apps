@@ -27,7 +27,8 @@
     study: "today's study",
     prayer: "today's prayer",
     plan: 'your reading plan',
-    journal: 'your journal'
+    journal: 'your journal',
+    lookup: 'Look Up'
   };
 
   // ---------- storage ----------
@@ -134,7 +135,8 @@
     if (name === 'study') renderStudy();
     if (name === 'prayer') renderPrayer();
     if (name === 'search') setTimeout(() => { if (!$('#q').value) $('#q').focus(); }, 50);
-    window.scrollTo(0, 0);
+    if (name === 'lookup') renderLookup();
+    if (!(name === 'lookup' && lookupScroll)) window.scrollTo(0, 0);
     setHash('#' + name);
   }
   document.addEventListener('click', e => { const b = e.target.closest('[data-go]'); if (b) go(b.dataset.go); });
@@ -200,6 +202,12 @@
     const rbar = document.querySelector('.readtop') || $('.rbar');
     if (rbar) bar.style.top = Math.ceil(rbar.offsetHeight) + 'px';
     $('#peekMsg').textContent = 'Opened from ' + (PEEK_FROM[peek.from] || 'another page') + '. Your saved place is still ' + placeLabel() + '.';
+    const back = $('#peekBack');
+    if (back) {
+      const canBack = peek.from === 'lookup' || peek.from === 'search';
+      back.hidden = !canBack;
+      back.textContent = peek.from === 'search' ? 'Back to search' : 'Back to Look Up';
+    }
     bar.classList.add('on');
   }
   // Real reading. This is the only path that moves the saved place.
@@ -696,6 +704,195 @@
   }
   $('#sResults').onclick = e => { const it = e.target.closest('[data-b]'); if (it) readAt(+it.dataset.b, +it.dataset.c, +it.dataset.v || 1, true); };
 
+  // ---------- look up: concordance + topical index ----------
+  const Lookup = window.BibleLookup || { QUICK_WORDS: [], TOPICS: [], topicById: function () { return null; } };
+  let lookupMode = 'words', lookupScope = 'all', lookupBook = '', lookupQ = '', lookupLetter = '', lookupTopic = '';
+  let lookupScroll = 0, wordList = null, lookupTimer = 0;
+  function ensureLookupData() {
+    if (!IDX) IDX = C.buildSearchIndex(BOOKS);
+    if (!wordList) wordList = C.buildWordConcordance(IDX);
+  }
+  function fillLookupBooks() {
+    const sel = $('#lookupBook');
+    if (!sel || sel.options.length > 1) return;
+    NAMES.forEach((n, i) => { const o = document.createElement('option'); o.value = String(i); o.textContent = n; sel.appendChild(o); });
+  }
+  function fillAzBar() {
+    const bar = $('#azBar');
+    if (!bar || bar.childNodes.length) return;
+    let h = '<button type="button" data-l="" class="on">All</button>';
+    for (let i = 65; i <= 90; i++) h += '<button type="button" data-l="' + String.fromCharCode(i) + '">' + String.fromCharCode(i) + '</button>';
+    bar.innerHTML = h;
+  }
+  function fillQuickWords() {
+    const el = $('#quickWords');
+    if (!el || el.childNodes.length) return;
+    el.innerHTML = Lookup.QUICK_WORDS.map(w => '<button type="button" data-w="' + esc(w) + '">' + esc(w) + '</button>').join('');
+  }
+  function setLookupMode(mode) {
+    lookupMode = mode === 'topics' ? 'topics' : 'words';
+    $$('#lookupSeg button').forEach(b => b.classList.toggle('on', b.dataset.k === lookupMode));
+    $('#lookupWords').hidden = lookupMode !== 'words';
+    $('#lookupTopics').hidden = lookupMode !== 'topics';
+    if (lookupMode === 'topics') renderTopics();
+    else renderLookupWords();
+  }
+  function renderLookup() {
+    fillLookupBooks();
+    fillAzBar();
+    fillQuickWords();
+    setLookupMode(lookupMode);
+    if (lookupScroll) {
+      const y = lookupScroll;
+      lookupScroll = 0;
+      requestAnimationFrame(() => window.scrollTo(0, y));
+    }
+  }
+  function renderLetterWords() {
+    const box = $('#luWords');
+    if (!lookupLetter) { box.innerHTML = ''; return; }
+    ensureLookupData();
+    const words = C.concordanceByLetter(wordList, lookupLetter);
+    $('#luCount').textContent = words.length ? words.length.toLocaleString() + ' word' + (words.length === 1 ? '' : 's') + ' beginning with ' + lookupLetter : 'No concordance words for ' + lookupLetter + '.';
+    box.innerHTML = words.map(x => '<button type="button" data-w="' + esc(x.w) + '">' + esc(x.w) + '<span class="n">' + x.n.toLocaleString() + '</span></button>').join('');
+    $('#luResults').innerHTML = '';
+    $('#luCount').scrollIntoView({ block: 'start' });
+  }
+  function runLookupSearch(q, limit) {
+    lookupQ = String(q || '').trim();
+    const out = $('#luResults'), cnt = $('#luCount'), words = $('#luWords');
+    words.innerHTML = '';
+    if (!lookupQ) {
+      if (lookupLetter) { renderLetterWords(); return; }
+      out.innerHTML = '';
+      cnt.textContent = 'Type a word, tap a letter, or choose a concordance word.';
+      return;
+    }
+    const r = C.parseRef(lookupQ, NAMES);
+    let refHtml = '';
+    if (r && C.resolveRef(BOOKS, r)) {
+      const rr = C.resolveRef(BOOKS, r);
+      refHtml = '<div class="item" data-b="' + rr.b + '" data-c="' + rr.c + '" data-v="' + (r.v || '') + '"><div class="ref">Go to ' + esc(rr.label) + '</div><div class="txt">' + esc(rr.verses[0].t) + (rr.verses.length > 1 ? ' …' : '') + '</div></div>';
+    }
+    ensureLookupData();
+    const opts = { scope: lookupScope, limit: limit || 300 };
+    if (lookupBook !== '') opts.book = +lookupBook;
+    const t0 = performance.now();
+    const res = C.search(IDX, lookupQ, opts);
+    const ms = Math.round(performance.now() - t0);
+    cnt.textContent = res.total ? res.total.toLocaleString() + ' verse' + (res.total === 1 ? '' : 's') + ' found' + (res.total > res.results.length ? ', showing first ' + res.results.length : '') + ' (' + ms + ' ms)' : (refHtml ? '' : 'No verses found.');
+    out.innerHTML = refHtml + res.results.map(e => '<div class="item" data-b="' + e.b + '" data-c="' + e.c + '" data-v="' + e.v + '"><div class="ref">' + esc(label(e.b, e.c, e.v)) + '</div><div class="txt">' + hlTerms(e.t, res.terms) + '</div></div>').join('') +
+      (res.total > res.results.length ? '<div class="btns"><button id="luMore" style="width:100%">Show more</button></div>' : '');
+    const more = $('#luMore'); if (more) more.onclick = () => runLookupSearch(lookupQ, (limit || 300) + 500);
+    if (!limit) $('#luCount').scrollIntoView({ block: 'start' });
+  }
+  function renderLookupWords() {
+    if ($('#lq') && $('#lq').value !== lookupQ) $('#lq').value = lookupQ;
+    $$('#lookupScope button').forEach(b => b.classList.toggle('on', b.dataset.s === lookupScope));
+    if ($('#lookupBook')) $('#lookupBook').value = lookupBook;
+    $$('#azBar button').forEach(b => b.classList.toggle('on', (b.dataset.l || '') === lookupLetter));
+    if (lookupQ) runLookupSearch(lookupQ);
+    else if (lookupLetter) renderLetterWords();
+    else {
+      $('#luWords').innerHTML = '';
+      $('#luResults').innerHTML = '';
+      $('#luCount').textContent = 'Type a word, tap a letter, or choose a concordance word.';
+    }
+  }
+  function openLookupVerse(b, c, v) {
+    lookupScroll = window.scrollY;
+    openPeek(b, c, v || 1, 'lookup');
+  }
+  function renderTopics() {
+    const list = $('#topicList'), detail = $('#topicDetail');
+    if (lookupTopic) {
+      const topic = Lookup.topicById(lookupTopic);
+      if (!topic) { lookupTopic = ''; }
+      else {
+        list.hidden = true;
+        detail.hidden = false;
+        const verses = topic.refs.map(ref => {
+          const r = C.resolveRef(BOOKS, ref);
+          if (!r) return '';
+          return '<div class="item" data-b="' + r.b + '" data-c="' + r.c + '" data-v="' + r.v + '"><div class="ref">' + esc(r.label) + '</div><div class="txt">' + esc(r.text) + '</div><div class="meta">Tap to read in the chapter</div></div>';
+        }).join('');
+        detail.innerHTML = '<button class="link" id="topicBack">‹ All topics</button><div class="card" style="margin-top:8px"><h2>' + esc(topic.title) + '</h2><p class="small" style="margin-top:0">' + esc(topic.blurb) + '</p></div>' + verses;
+        $('#topicBack').onclick = () => { lookupTopic = ''; renderTopics(); window.scrollTo(0, 0); };
+        return;
+      }
+    }
+    list.hidden = false;
+    detail.hidden = true;
+    detail.innerHTML = '';
+    list.innerHTML = Lookup.TOPICS.map(t => {
+      const key = C.resolveRef(BOOKS, t.key || t.refs[0]);
+      const verse = key
+        ? '<div class="keyverse" data-b="' + key.b + '" data-c="' + key.c + '" data-v="' + key.v + '"><div class="dv-ref">' + esc(key.label) + '</div><div class="txt serif">' + esc(key.text) + '</div><div class="meta">Tap the verse to read it in the chapter</div></div>'
+        : '';
+      return '<div class="item topic-card"><div class="ref">' + esc(t.title) + '</div><div class="meta">' + esc(t.blurb) + '</div>' + verse +
+        '<button type="button" class="more" data-topic="' + esc(t.id) + '">See ' + t.refs.length + ' verses</button></div>';
+    }).join('');
+  }
+  $('#lookupSeg').onclick = e => { const b = e.target.closest('[data-k]'); if (b) setLookupMode(b.dataset.k); };
+  $('#lookupForm').onsubmit = e => { e.preventDefault(); lookupLetter = ''; $$('#azBar button').forEach(x => x.classList.toggle('on', !x.dataset.l)); runLookupSearch($('#lq').value); $('#lq').blur(); };
+  $('#lq').oninput = () => {
+    clearTimeout(lookupTimer);
+    lookupTimer = setTimeout(() => {
+      lookupLetter = '';
+      $$('#azBar button').forEach(x => x.classList.toggle('on', !x.dataset.l));
+      runLookupSearch($('#lq').value);
+    }, 80);
+  };
+  $('#lookupScope').onclick = e => {
+    const b = e.target.closest('[data-s]'); if (!b) return;
+    lookupScope = b.dataset.s;
+    if (lookupScope !== 'all') { lookupBook = ''; if ($('#lookupBook')) $('#lookupBook').value = ''; }
+    $$('#lookupScope button').forEach(x => x.classList.toggle('on', x === b));
+    if (lookupQ) runLookupSearch(lookupQ);
+  };
+  $('#lookupBook').onchange = e => {
+    lookupBook = e.target.value;
+    if (lookupBook !== '') lookupScope = 'all';
+    $$('#lookupScope button').forEach(x => x.classList.toggle('on', x.dataset.s === lookupScope));
+    if (lookupQ) runLookupSearch(lookupQ);
+  };
+  $('#azBar').onclick = e => {
+    const b = e.target.closest('[data-l]'); if (!b) return;
+    lookupLetter = b.dataset.l || '';
+    lookupQ = '';
+    $('#lq').value = '';
+    $$('#azBar button').forEach(x => x.classList.toggle('on', x === b));
+    renderLetterWords();
+    if (!lookupLetter) { $('#luCount').textContent = 'Type a word, tap a letter, or choose a concordance word.'; }
+  };
+  $('#quickWords').onclick = e => {
+    const b = e.target.closest('[data-w]'); if (!b) return;
+    lookupLetter = '';
+    $$('#azBar button').forEach(x => x.classList.toggle('on', !x.dataset.l));
+    $('#lq').value = b.dataset.w;
+    runLookupSearch(b.dataset.w);
+  };
+  $('#luWords').onclick = e => {
+    const b = e.target.closest('[data-w]'); if (!b) return;
+    lookupLetter = '';
+    $$('#azBar button').forEach(x => x.classList.toggle('on', !x.dataset.l));
+    $('#lq').value = b.dataset.w;
+    runLookupSearch(b.dataset.w);
+  };
+  $('#luResults').onclick = e => { const it = e.target.closest('[data-b]'); if (it) openLookupVerse(+it.dataset.b, +it.dataset.c, +it.dataset.v || 1); };
+  $('#topicList').onclick = e => {
+    const verse = e.target.closest('[data-b]');
+    if (verse) { openLookupVerse(+verse.dataset.b, +verse.dataset.c, +verse.dataset.v || 1); return; }
+    const it = e.target.closest('[data-topic]');
+    if (it) { lookupTopic = it.dataset.topic; renderTopics(); window.scrollTo(0, 0); }
+  };
+  $('#topicDetail').onclick = e => { const it = e.target.closest('[data-b]'); if (it) openLookupVerse(+it.dataset.b, +it.dataset.c, +it.dataset.v || 1); };
+  $('#peekBack').onclick = () => {
+    const from = peek && peek.from;
+    if (from === 'search') go('search');
+    else go('lookup');
+  };
+
   // ---------- reading plan ----------
   function toggleDay(id, i) {
     const p = D.plans[id]; if (!p) return;
@@ -922,7 +1119,7 @@
       return;
     }
     if (head === 'read' || head === '') { enterReading(); return; }
-    if (['home', 'search', 'plan', 'journal', 'saved', 'settings', 'study', 'prayer'].includes(head)) { go(head); return; }
+    if (['home', 'search', 'lookup', 'plan', 'journal', 'saved', 'settings', 'study', 'prayer'].includes(head)) { go(head); return; }
     enterReading();
   }
 
